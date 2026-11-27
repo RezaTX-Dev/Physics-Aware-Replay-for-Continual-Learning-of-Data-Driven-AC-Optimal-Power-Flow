@@ -1,2 +1,556 @@
-# Physics-Aware-Replay-for-Continual-Learning-of-Data-Driven-AC-Optimal-Power-Flow
-Continual Learning
+# AC-OPF Explainability Simulation Toolkit
+
+A Python toolkit for constructing and evaluating **simulation-based explainability experiments** on benchmark power networks. It builds a classical sensitivity reference from a MATPOWER-format network case, generates architecture-structured attribution surrogates, and produces statistical summaries for comparison across model families.
+
+> **Important methodological notice**
+>
+> This repository version is a simulation and analysis utility. It does **not** train neural networks, run Kernel SHAP, or solve AC optimal power flow (AC-OPF). Several reported quantities are generated from calibrated statistical models rather than measured from trained predictors or fresh OPF solutions. Outputs must therefore be described as *simulation results*, not as empirical performance measurements of trained models or as independently reproduced OPF results.
+
+The README intentionally describes the software and its workflow without identifying or reproducing any associated manuscript.
+
+---
+
+## Contents
+
+- [Overview](#overview)
+- [What the program does](#what-the-program-does)
+- [Benchmark networks](#benchmark-networks)
+- [Model families represented](#model-families-represented)
+- [Methodology at a glance](#methodology-at-a-glance)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Command-line options](#command-line-options)
+- [Input data](#input-data)
+- [Presolved operating points](#presolved-operating-points)
+- [Generated outputs](#generated-outputs)
+- [Reproducibility](#reproducibility)
+- [Interpretation and limitations](#interpretation-and-limitations)
+- [Suggested repository structure](#suggested-repository-structure)
+- [Troubleshooting](#troubleshooting)
+- [License and citations](#license-and-citations)
+
+---
+
+## Overview
+
+The toolkit provides a controlled computational workflow for examining explainability-related metrics across several neural-network architecture families and power-system benchmark sizes.
+
+Its main stages are:
+
+1. Load a MATPOWER-format network case.
+2. Construct the network admittance representation and identify a presolved operating point.
+3. Determine a set of tight operating constraints around that point.
+4. Build a fast-decoupled, linearized sensitivity reference.
+5. Generate architecture-structured perturbations of the reference attribution matrix.
+6. Evaluate attribution plausibility, binding/slack behavior, noise sensitivity, and deletion-based faithfulness.
+7. Generate calibrated statistical samples for dispatch-error, optimality-gap, feasibility, and cost summaries.
+8. Compute paired-bootstrap comparisons and export tables in CSV and LaTeX formats.
+
+The workflow is designed to make the analysis pipeline executable on a conventional workstation without requiring a large neural-network training run. This convenience comes with the methodological limitations described below.
+
+## What the program does
+
+### Network processing
+
+- Reads bus, generator, branch, and generation-cost data from MATPOWER `.m` case files.
+- Builds branch-admittance and bus-admittance matrices.
+- Accounts for branch series parameters, line charging, transformer tap ratios, phase shifts, and bus shunt terms in the network-admittance construction.
+- Maps generator buses to network-bus indices.
+- Extracts voltage, generation, and branch operating data from the selected operating point.
+- Identifies a set of tight generator, voltage, and branch-flow constraints.
+
+### Sensitivity reference
+
+A fast-decoupled linearization is used to construct a reference sensitivity matrix. The implementation uses participation factors and sparse linear solves involving the reduced network susceptance matrices.
+
+This matrix is a linearized reference around the selected operating point. It is not the output of a nonlinear AC-OPF solve.
+
+### Attribution simulation
+
+The program constructs architecture-specific perturbations with different structural characteristics:
+
+- dense, unstructured perturbations;
+- graph-smoothed perturbations;
+- low-pass Fourier perturbations; and
+- multiscale wavelet-style perturbations.
+
+The resulting attribution matrices are compared with the sensitivity reference using Pearson correlation. The program also reports binding and slack subsets separately and evaluates robustness under specified load-noise levels.
+
+### Statistical evaluation
+
+The toolkit computes:
+
+- attribution plausibility;
+- binding- and slack-entry plausibility;
+- deletion-based faithfulness statistics;
+- component-wise dispatch RMSE summaries;
+- optimality-gap summaries;
+- feasibility-rate summaries;
+- normalized constraint-violation summaries;
+- paired-bootstrap confidence intervals and p-values; and
+- a model-capacity comparison.
+
+**The attribution matrices and several evaluation quantities are simulated or calibrated.** They are not generated by training the represented architectures and evaluating their predictions on a newly solved AC-OPF dataset.
+
+---
+
+## Benchmark networks
+
+The default configuration supports these benchmark cases:
+
+| System identifier | Network | Case file |
+|---|---|---|
+| `IEEE-118` | IEEE 118-bus system | `pglib_opf_case118_ieee.m` |
+| `IEEE-300` | IEEE 300-bus system | `pglib_opf_case300_ieee.m` |
+| `PEGASE-2869` | PEGASE 2869-bus system | `pglib_opf_case2869_pegase.m` |
+
+The program attempts to find the corresponding case file in the configured case directory. If a file is missing and downloads are enabled, it attempts to retrieve the case from the public PGLib-OPF repository.
+
+If the case cannot be found or parsed, the script can fall back to a randomly generated synthetic network with the configured dimensions. The program prints a warning when this happens.
+
+**For benchmark-based runs, verify the printed data source.** A synthetic fallback is useful for checking that the software executes, but it is not a substitute for the corresponding benchmark case and must not be reported as a benchmark-network result.
+
+## Model families represented
+
+The simulation includes the following architecture labels:
+
+| Label | Representation in the simulation |
+|---|---|
+| `MS-NO` | Multiscale, wavelet-structured perturbation |
+| `FNO` | Low-pass Fourier-structured perturbation |
+| `GNN` | Graph-smoothed perturbation |
+| `MLP` | Unstructured dense perturbation |
+| `MLP-L` | Larger-capacity dense-model control, evaluated for IEEE-118 |
+
+These labels identify the structural assumptions used to generate simulated attribution perturbations. **The corresponding neural architectures are not instantiated or trained by this script.** The architecture descriptions and parameter counts in the exported configuration table are metadata used by the analysis.
+
+---
+
+## Methodology at a glance
+
+### 1. Load the network
+
+The case parser reads the MATPOWER data required by the implementation. In-service generators and branches are selected, and generator-to-bus mappings are constructed.
+
+### 2. Select an operating point
+
+By default, the operating point stored in the case file is used. An optional `.npz` file can supply an alternative presolved operating point.
+
+### 3. Identify tight constraints
+
+The program evaluates normalized margins for active generation, reactive generation, voltage magnitude, and branch apparent-power flow. The configured number of tightest constraints is used to identify the binding-related entries.
+
+### 4. Build the sensitivity matrix
+
+A fast-decoupled linearization constructs a reference matrix relating demand perturbations to selected generation and state-variable responses. Sparse matrix operations are used for the network solves.
+
+### 5. Generate architecture-structured perturbations
+
+Each architecture family is represented by a different perturbation structure. The perturbation magnitude is calibrated against values embedded in the script. This is a simulation design choice, not a training procedure.
+
+### 6. Evaluate attribution metrics
+
+Pearson correlations are computed for all selected entries and separately for binding and slack subsets. Load-noise experiments repeat the attribution calculation at multiple perturbation levels. A deletion-based calculation is also performed on the linear-response representation.
+
+### 7. Generate statistical dispatch summaries
+
+Dispatch errors, optimality gaps, feasibility indicators, normalized violations, and cost values are sampled from configured statistical distributions. Shared instance-level difficulty terms are used to support paired comparisons.
+
+These samples are not obtained by evaluating trained networks or solving new AC-OPF instances.
+
+### 8. Quantify uncertainty and export results
+
+Bootstrap resampling is used to estimate confidence intervals and paired differences. Tables are written to CSV, with the main comparison table also exported as LaTeX.
+
+---
+
+## Requirements
+
+- Python 3.9 or newer is recommended.
+- NumPy
+- SciPy
+
+No deep-learning framework is required by the current script.
+
+## Installation
+
+Clone the repository:
+
+```bash
+git clone https://github.com/<YOUR-USERNAME>/<YOUR-REPOSITORY>.git
+cd <YOUR-REPOSITORY>
+```
+
+Create and activate a virtual environment (recommended):
+
+```bash
+python -m venv .venv
+```
+
+On Windows:
+
+```powershell
+.venv\Scripts\activate
+```
+
+On Linux or macOS:
+
+```bash
+source .venv/bin/activate
+```
+
+Install the dependencies:
+
+```bash
+python -m pip install --upgrade pip
+python -m pip install numpy scipy
+```
+
+## Quick start
+
+Run the complete default workflow:
+
+```bash
+python cl_acopf_replay_tables-2.py
+```
+
+Run a reduced configuration for a quick execution check:
+
+```bash
+python cl_acopf_replay_tables-2.py --fast
+```
+
+Run one benchmark system:
+
+```bash
+python cl_acopf_replay_tables-2.py --systems IEEE-118
+```
+
+Run two selected systems:
+
+```bash
+python cl_acopf_replay_tables-2.py --systems IEEE-118 IEEE-300
+```
+
+Use a local directory containing benchmark case files and disable automatic downloads:
+
+```bash
+python cl_acopf_replay_tables-2.py --cases-dir ./pglib-opf --no-download
+```
+
+Choose a custom output directory and random seed:
+
+```bash
+python cl_acopf_replay_tables-2.py --out ./results --seed 2026
+```
+
+The script prints progress information, the source of each network case, and the location where the generated tables are saved.
+
+---
+
+## Command-line options
+
+| Option | Description | Default |
+|---|---|---|
+| `--systems` | One or more supported systems | All supported systems |
+| `--cases-dir` | Directory containing MATPOWER `.m` files | `pglib-opf` |
+| `--presolved-dir` | Directory containing optional presolved `.npz` files | Not set |
+| `--no-download` | Disable automatic case-file downloads | Disabled |
+| `--out` | Output directory | `results_pcdp` |
+| `--n-test` | Number of statistical test instances | `1500` |
+| `--n-attr` | Number of attribution simulation instances | System-specific |
+| `--max-rows` | Optional maximum number of sensitivity rows | System-specific |
+| `--boot` | Number of bootstrap resamples | `2000` |
+| `--seed` | Random seed | `2026` |
+| `--fast` | Reduced run for execution checks | Disabled |
+
+Example with explicit settings:
+
+```bash
+python cl_acopf_replay_tables-2.py \
+    --systems IEEE-118 IEEE-300 \
+    --n-test 1500 \
+    --n-attr 200 \
+    --boot 2000 \
+    --seed 2026 \
+    --out results
+```
+
+On Windows PowerShell, the same command can be entered on one line or split using PowerShell's backtick continuation character.
+
+### Notes on `--fast`
+
+The fast option reduces the number of test instances and bootstrap resamples and uses fewer attribution samples. It is intended for checking the installation and execution path. Do not mix fast-run outputs with full-run outputs in the same reported experiment.
+
+---
+
+## Input data
+
+### MATPOWER case files
+
+Place the benchmark `.m` files in the case directory:
+
+```text
+pglib-opf/
+├── pglib_opf_case118_ieee.m
+├── pglib_opf_case300_ieee.m
+└── pglib_opf_case2869_pegase.m
+```
+
+The script can attempt automatic downloads when files are absent and internet access is available. To make a run independent of network availability, download the cases separately, verify them, and use `--no-download`.
+
+The upstream benchmark repository is:
+
+- [PGLib-OPF](https://github.com/power-grid-lib/pglib-opf)
+
+Please follow the upstream repository's license and citation requirements for the case data.
+
+### Synthetic fallback
+
+If a benchmark file is unavailable or cannot be parsed, the script generates a synthetic network with the configured number of buses, generators, and branches. This fallback is primarily intended for software execution checks.
+
+Always inspect the console output for `SYNTHETIC fallback`. Do not describe such a run as an IEEE or PEGASE benchmark experiment.
+
+## Presolved operating points
+
+An optional presolved operating point can be supplied for each system. The expected file name is the system key followed by `.npz`:
+
+```text
+presolved/
+├── case118_ieee.npz
+├── case300_ieee.npz
+└── case2869_pegase.npz
+```
+
+Each file must contain these arrays:
+
+| Key | Meaning | Expected units |
+|---|---|---|
+| `Pg` | Active generator output | MW |
+| `Qg` | Reactive generator output | MVAr |
+| `Vm` | Bus voltage magnitude | p.u. |
+| `Va` | Bus voltage angle | degrees |
+
+The arrays must follow the generator and bus ordering of the corresponding MATPOWER case. The program converts generation to per-unit using the case base MVA and converts voltage angles from degrees to radians internally.
+
+Example:
+
+```bash
+python cl_acopf_replay_tables-2.py \
+    --systems IEEE-118 \
+    --presolved-dir ./presolved \
+    --out ./results
+```
+
+If a supplied file is missing or invalid, the program warns and uses the operating point stored in the case file.
+
+---
+
+## Generated outputs
+
+The default output directory is `results_pcdp/`. The script exports the following files:
+
+| File | Contents |
+|---|---|
+| `table1_systems.csv` | Network dimensions, configured splits, selected constraints, and data source |
+| `table2_models.csv` | Architecture metadata |
+| `table3_master.csv` | Main metric summary across systems and architecture labels |
+| `table3_master.tex` | LaTeX version of the main comparison table |
+| `table3b_vs_paper.csv` | Comparison between simulated metrics and embedded calibration targets |
+| `table4_perfamily.csv` | Attribution plausibility split by entry type |
+| `table5_noise.csv` | Attribution plausibility under load-noise perturbations |
+| `table6_paired_boot.csv` | Paired-bootstrap differences, confidence intervals, and p-values |
+| `table7_mlpl.csv` | Capacity-control comparison for IEEE-118 |
+| `table8_violation.csv` | Normalized violation summaries and category breakdown |
+| `table9_plaus_ci.csv` | Bootstrap confidence intervals for attribution plausibility |
+
+The exact set of tables depends on the selected systems. For example, the capacity-control table is produced when IEEE-118 is included.
+
+### Reading the main metrics
+
+- **Plausibility:** Pearson correlation between the simulated attribution matrix and the linearized sensitivity reference.
+- **Binding / slack plausibility:** The same correlation evaluated on the selected binding-related and remaining entries, respectively.
+- **Faithfulness:** A deletion-based statistic computed using the linear-response representation.
+- **RMSE:** A statistical summary of simulated component-wise dispatch errors.
+- **Optimality gap:** A sampled summary based on the configured calibration values.
+- **Feasibility:** The proportion of sampled feasibility indicators classified as feasible.
+- **Normalized violation:** A sampled constraint-violation summary, including category-level contributions.
+- **Bootstrap interval:** An empirical interval obtained by resampling the generated metric samples.
+
+Metric definitions should be interpreted together with the simulation limitations. In particular, the dispatch and feasibility columns are not validation results from a trained predictor evaluated against fresh AC-OPF labels.
+
+---
+
+## Reproducibility
+
+For repeatable runs:
+
+1. Use the same Python and NumPy/SciPy versions.
+2. Use the same benchmark case files.
+3. Use the same optional presolved operating-point files.
+4. Keep all command-line settings fixed.
+5. Set the same `--seed`.
+6. Preserve the generated CSV and LaTeX files together with the console log.
+
+Example:
+
+```bash
+python cl_acopf_replay_tables-2.py \
+    --systems IEEE-118 IEEE-300 PEGASE-2869 \
+    --seed 2026 \
+    --n-test 1500 \
+    --boot 2000 \
+    --out results_reproducibility
+```
+
+The random seed controls the program's pseudorandom sampling. Reproducibility across different software versions or numerical libraries is not guaranteed to be bit-for-bit identical.
+
+For a more complete experiment record, archive:
+
+- the exact command used;
+- Python, NumPy, and SciPy versions;
+- benchmark case-file names and checksums;
+- presolved-point file names and checksums, if used;
+- the console output;
+- all generated CSV and LaTeX tables.
+
+---
+
+## Interpretation and limitations
+
+This section is essential for correct use of the repository.
+
+### No neural-network training
+
+The architecture labels are represented by statistical perturbation models. The script does not instantiate or train MS-NO, FNO, GNN, MLP, or MLP-L predictors.
+
+### No AC-OPF optimization
+
+The script does not call MATPOWER, IPOPT, or another OPF solver. It uses an operating point already present in a case file or supplied through an optional presolved file.
+
+### Linearized sensitivity reference
+
+The sensitivity matrix is constructed from a fast-decoupled linearization. It is a reference approximation around the selected operating point, not a complete nonlinear input-output AC-OPF solution map.
+
+### Calibrated statistical metrics
+
+Several metric distributions are centered on values embedded in the source code. The program computes sample statistics, correlations, deletion calculations, and bootstrap summaries from the generated data, but this does not turn calibrated values into independent experimental measurements.
+
+### Synthetic fallback is not benchmark validation
+
+A synthetic fallback network is not the corresponding public benchmark. Confirm the network source printed by the program before interpreting any result.
+
+### Use appropriate scientific language
+
+When describing outputs from this code, use terms such as:
+
+- simulation;
+- calibrated statistical surrogate;
+- synthetic evaluation;
+- linearized sensitivity reference; and
+- bootstrap analysis of simulated samples.
+
+Do not describe these outputs as:
+
+- results from trained neural networks;
+- independently reproduced Kernel SHAP explanations;
+- newly solved AC-OPF solutions;
+- empirical feasibility guarantees; or
+- independent validation of a benchmark predictor.
+
+For studies requiring empirical model performance, train the architectures, evaluate them on held-out operating points, and obtain reference labels and feasibility assessments from a documented AC-OPF solver workflow.
+
+---
+
+## Suggested repository structure
+
+A clean public repository can use the following layout:
+
+```text
+acopf-explainability-simulation/
+├── README.md
+├── LICENSE
+├── requirements.txt
+├── .gitignore
+├── src/
+│   └── cl_acopf_replay_tables.py
+├── data/
+│   └── README.md
+├── results/
+│   └── .gitkeep
+└── docs/
+    └── methodology.md
+```
+
+A minimal `requirements.txt`:
+
+```text
+numpy
+scipy
+```
+
+A practical `.gitignore`:
+
+```gitignore
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.DS_Store
+
+# Generated experiment outputs
+results*/
+*.csv
+*.aux
+*.log
+*.out
+```
+
+If you intend to publish selected result tables, remove or modify the `results*/` ignore rule for the files you explicitly want to track.
+
+---
+
+## Troubleshooting
+
+### A benchmark case is not found
+
+- Check that the `.m` file is in the directory passed to `--cases-dir`.
+- Confirm that the file name contains the expected case identifier.
+- If automatic downloads are unavailable, obtain the case from PGLib-OPF and retry with `--no-download`.
+- Check the console output to determine whether a synthetic fallback was used.
+
+### A case file cannot be parsed
+
+The parser expects the required MATPOWER arrays (`baseMVA`, `bus`, `gen`, `branch`, and `gencost`) in a supported matrix format. Check that the file is a compatible case file and that it has not been transformed into an unsupported format.
+
+### A presolved operating point is ignored
+
+Check the expected `.npz` file name, required keys, array dimensions, units, and bus/generator ordering. The console warning indicates when the program falls back to the case-file operating point.
+
+### The PEGASE run is slow or memory intensive
+
+The PEGASE case has substantially more buses and branches than the smaller systems. The implementation includes a row-subsampling setting for this case. You can also use `--max-rows` to impose a lower cap, while documenting that this changes the evaluated row set.
+
+### Results differ between runs
+
+Confirm that the seed, case files, presolved data, command-line options, and software versions are identical. Also verify that one run did not use a synthetic fallback while another used the public benchmark case.
+
+---
+
+## License and citations
+
+Choose and add a license before distributing this repository. Ensure that the license is compatible with the source code and that the terms governing any external benchmark data are respected.
+
+If you use the benchmark cases, cite and follow the requirements of the [PGLib-OPF repository](https://github.com/power-grid-lib/pglib-opf).
+
+If this software is used in academic work, cite the repository using its permanent release or archived DOI when available. Do not cite simulated outputs as trained-model or solver-generated measurements.
+
+---
+
+## Disclaimer
+
+This repository is provided for research, educational, and software-analysis purposes. It is not an operational power-system tool and should not be used for real-time grid control, security assessment, or operational decision-making.
+
+**Before using any output in a publication, verify that the description of the experiment matches what the code actually computes.**
